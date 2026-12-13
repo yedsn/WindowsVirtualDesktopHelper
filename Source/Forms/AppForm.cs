@@ -119,6 +119,13 @@ namespace WindowsVirtualDesktopHelper {
 			else if(e.ClickedItem.Tag.ToString() == "donate") App.Instance.OpenDonatePage();
 		}
 
+		private void toolStripMenuItemClearTaskbarHighlights_Click(object sender, EventArgs e) {
+			BeginInvoke(new Action(() => {
+				App.Instance.RestoreFocusAfterTrayCommand();
+				Util.WindowEnumerator.ClearTaskbarHighlights();
+			}));
+		}
+
 		private void toolStripMenuItemAllWindows_Click(object sender, EventArgs e) {
 			App.Instance.ShowWindowOverview();
 		}

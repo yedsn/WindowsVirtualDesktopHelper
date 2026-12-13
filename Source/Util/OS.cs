@@ -19,7 +19,7 @@ namespace WindowsVirtualDesktopHelper.Util {
 		public static extern bool IsWindow(IntPtr hWnd);
 
 		[DllImport("user32.dll")]
-		private static extern bool IsWindowVisible(HWND hWnd);
+		internal static extern bool IsWindowVisible(HWND hWnd);
 
 		[DllImport("user32.dll")]
 		private static extern IntPtr GetShellWindow();

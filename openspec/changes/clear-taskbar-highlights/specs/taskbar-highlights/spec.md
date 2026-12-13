@@ -8,12 +8,22 @@
 
 ### Requirement: 一次清除本次任务栏提醒
 
-The shared tray menu SHALL provide a single action that clears native Windows taskbar attention highlights for eligible application windows across virtual desktops.
+The shared tray menu SHALL provide a single action that clears native Windows taskbar attention highlights for application windows within the virtual desktop scope configured for the taskbar.
 
 #### Scenario: 多个窗口正在闪动
 
 - **WHEN** 两个后台窗口的任务栏按钮正在闪动，用户在托盘菜单选择「清除任务栏高亮」
 - **THEN** 两个按钮均停止闪动并恢复正常外观，用户无需逐个选择窗口
+
+#### Scenario: 任务栏仅显示当前桌面的窗口
+
+- **WHEN** 任务栏设为仅当前桌面，另一个桌面的窗口未显示在当前任务栏，用户执行清除
+- **THEN** 该窗口继续留在自己的桌面，当前任务栏的按钮及合并按钮中的运行窗口数均不会因这次清除而增加
+
+#### Scenario: 远端窗口因提醒临时出现在当前桌面
+
+- **WHEN** 任务栏设为仅当前桌面，另一个桌面的窗口发出提醒并出现在当前任务栏，用户执行清除
+- **THEN** 该临时按钮从当前任务栏消失，用户继续在原桌面输入。切换到窗口所属桌面时可见其正常按钮，之后的新提醒仍可显示
 
 #### Scenario: 闪动结束后仍然高亮
 

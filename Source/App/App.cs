@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
@@ -56,7 +57,7 @@ namespace WindowsVirtualDesktopHelper {
 		private KeyboardHook KeyboardHooksJumpToDesktop = null;
 		private KeyboardHook _keyboardHooks = null;
 		private List<HotKeyAction> _keyboardHooksHotKeysAndActions = new List<HotKeyAction>(); // the registered hotkey actions
-		private Dictionary<int, IntPtr> VDDToLastFocusedWin = new Dictionary<int, IntPtr>();
+		private readonly ConcurrentDictionary<int, IntPtr> VDDToLastFocusedWin = new ConcurrentDictionary<int, IntPtr>();
 		public IntPtr LastForegroundhWnd = IntPtr.Zero; //TODO: this should be private
 		public List<string> FGWindowHistory = new List<string>(); //TODO: this should be private // needed to detect if Task View was open
 		private List<int> _desktopNumberHistory = new List<int>(); // stores a list of most recent desktop numbers used
@@ -616,16 +617,23 @@ namespace WindowsVirtualDesktopHelper {
 		private void _storeLastWinFocused() {
 			IntPtr hWnd = Util.OS.GetForegroundWindow();
 			if(hWnd != IntPtr.Zero) {
-				var fgWindowName = Util.OS.GetForegroundWindowName();
+				if(!Util.OS.IsWindowVisible(hWnd)) return; // NotifyIcon temporarily focuses its hidden message window.
 				var fgWindowType = Util.OS.GetHandleWndType(hWnd);
-				if(fgWindowType == "Shell_TrayWnd") return; // we ignore the icon tray, since this takes the focus away when we click the prev/next arrows
+				if(fgWindowType == "Shell_TrayWnd" || fgWindowType == "Shell_SecondaryTrayWnd" || fgWindowType == "NotifyIconOverflowWindow" || fgWindowType == "TopLevelWindowForOverflowXamlIsland") return;
+				if(Control.FromHandle(hWnd) is ToolStripDropDown) return;
 				var displayNumber = (int)this.GetVDDisplayNumber(false);
-				if(VDDToLastFocusedWin.ContainsKey(displayNumber)) {
-					VDDToLastFocusedWin[displayNumber] = hWnd;
-				} else {
-					VDDToLastFocusedWin.Add(displayNumber, hWnd);
-				}
+				VDDToLastFocusedWin[displayNumber] = hWnd;
 				//Console.WriteLine($"store: display {displayNumber} hwnd {hWnd} ({fgWindowType})");
+			}
+		}
+
+		internal void RestoreFocusAfterTrayCommand() {
+			var foreground = Util.OS.GetForegroundWindow();
+			// A newer foreground application already owns input if the user switched away.
+			if(NativeWindow.FromHandle(foreground) == null || Util.OS.IsWindowVisible(foreground)) return;
+			IntPtr previous;
+			if(VDDToLastFocusedWin.TryGetValue((int)GetVDDisplayNumber(false), out previous) && Util.OS.IsWindowVisible(previous) && !Util.WindowEnumerator.IsIconic(previous)) {
+				Util.OS.SetForegroundWindow(previous);
 			}
 		}
 

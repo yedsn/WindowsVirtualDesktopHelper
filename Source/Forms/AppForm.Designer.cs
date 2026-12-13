@@ -56,6 +56,7 @@ namespace WindowsVirtualDesktopHelper {
             this.contextMenuStrip1.Items.AddRange(new System.Windows.Forms.ToolStripItem[] {
 			this.toolStripMenuItemDesktopLayoutSnapshots,
 			this.toolStripMenuItemWindowManager,
+			new System.Windows.Forms.ToolStripMenuItem("Clear Taskbar Highlights", null, this.toolStripMenuItemClearTaskbarHighlights_Click),
             this.toolStripSeparatorDesktops,
             this.toolStripMenuItemAbout,
             this.toolStripMenuItemDonate,
