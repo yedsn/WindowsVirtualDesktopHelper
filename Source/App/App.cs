@@ -339,7 +339,7 @@ namespace WindowsVirtualDesktopHelper {
 		public List<WindowOverviewItem> GetWindowOverviewSnapshot() {
 			var snapshot = new List<Tuple<Util.ApplicationWindow, int, bool>>();
 			var desktopIndices = VirtualDesktopRegistry.GetDesktopIndices();
-			using(var desktopLookup = new WindowDesktopLookup()) foreach(var window in Util.WindowEnumerator.GetApplicationWindows()) {
+			using(var desktopLookup = new WindowDesktopLookup()) foreach(var window in Util.WindowEnumerator.GetOverviewWindows()) {
 				var desktopIndex = -1;
 				var isShownOnAllDesktops = false;
 				Guid desktopId;

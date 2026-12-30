@@ -3,6 +3,7 @@ using System;
 namespace WindowsVirtualDesktopHelper {
 	public sealed class WindowOverviewItem {
 		public Util.ApplicationWindow Window { get; private set; }
+		internal int IconIndex { get; set; }
 		public int DesktopIndex { get; private set; }
 		public bool IsShownOnAllDesktops { get; private set; }
 		public bool IsCleanupProtected { get; private set; }

@@ -154,6 +154,70 @@ namespace WindowsVirtualDesktopHelper.Util {
 			return windows;
 		}
 
+		private sealed class OverviewProcess {
+			internal string Name = "Unknown application";
+			internal DateTime? StartTimeUtc;
+
+			internal void Read(Process process) {
+				Name = process.ProcessName;
+				try { StartTimeUtc = process.StartTime.ToUniversalTime(); } catch { }
+			}
+		}
+
+		internal static List<ApplicationWindow> GetOverviewWindows() {
+			var handles = new List<Tuple<IntPtr, int>>();
+			var processes = new Dictionary<int, OverviewProcess>();
+			int ownId;
+			using(var current = Process.GetCurrentProcess()) ownId = current.Id;
+			EnumWindows((handle, state) => {
+				if(!IsApplicationWindow(handle, requireVisible: true, includeOwnedAppWindows: false)) return true;
+				var id = GetProcessId(handle);
+				if(id == 0 || id == ownId) return true;
+				handles.Add(Tuple.Create(handle, id));
+				processes[id] = null;
+				return true;
+			}, IntPtr.Zero);
+
+			ReadOverviewProcesses(processes);
+			var windows = new List<ApplicationWindow>();
+			foreach(var entry in handles) {
+				var handle = entry.Item1;
+				var id = entry.Item2;
+				var process = processes[id];
+				if(process == null) {
+					// A process may have started after the system snapshot was taken.
+					process = new OverviewProcess();
+					processes[id] = process;
+					try {
+						using(var current = Process.GetProcessById(id)) process.Read(current);
+					} catch { }
+				}
+				var title = GetTitle(handle);
+				if(GetProcessId(handle) != id) continue;
+				windows.Add(new ApplicationWindow(handle, id, process.Name, null, process.StartTimeUtc, null, null, title, null));
+			}
+			return windows;
+		}
+
+		private static void ReadOverviewProcesses(Dictionary<int, OverviewProcess> processes) {
+			// GetProcesses supplies names in one system snapshot on .NET Framework.
+			Process[] snapshot;
+			try { snapshot = Process.GetProcesses(); } catch { return; }
+			foreach(var process in snapshot) using(process) {
+				try {
+					if(!processes.ContainsKey(process.Id)) continue;
+					var info = new OverviewProcess();
+					info.Read(process);
+					processes[process.Id] = info;
+				} catch { }
+			}
+		}
+
+		internal static int GetProcessId(IntPtr handle) {
+			uint id;
+			return GetWindowThreadProcessId(handle, out id) == 0 ? 0 : (int)id;
+		}
+
 		// A confirmed cleanup target can be cloaked while it lives on another virtual
 		// desktop. Validate it directly instead of relying on the visible-window snapshot.
 		public static bool TryGetCurrentApplicationWindow(IntPtr hWnd, out ApplicationWindow window) {
@@ -283,11 +347,17 @@ namespace WindowsVirtualDesktopHelper.Util {
 			return title.ToString();
 		}
 
+		// The window owns this handle. Copy it before retaining the image.
+		internal static IntPtr GetSmallIconHandle(IntPtr hWnd) {
+			IntPtr iconHandle;
+			SendMessageTimeout(hWnd, WM_GETICON, (IntPtr)ICON_SMALL2, IntPtr.Zero, SMTO_ABORTIFHUNG, 100, out iconHandle);
+			if(iconHandle != IntPtr.Zero) return iconHandle;
+			return IntPtr.Size == 8 ? GetClassLongPtr64(hWnd, GCLP_HICONSM) : (IntPtr)GetClassLong32(hWnd, GCLP_HICONSM);
+		}
+
 		private static Icon GetSmallIcon(IntPtr hWnd) {
 			try {
-				IntPtr iconHandle;
-				SendMessageTimeout(hWnd, WM_GETICON, (IntPtr)ICON_SMALL2, IntPtr.Zero, SMTO_ABORTIFHUNG, 100, out iconHandle);
-				if(iconHandle == IntPtr.Zero) iconHandle = IntPtr.Size == 8 ? GetClassLongPtr64(hWnd, GCLP_HICONSM) : (IntPtr)GetClassLong32(hWnd, GCLP_HICONSM);
+				var iconHandle = GetSmallIconHandle(hWnd);
 				return iconHandle == IntPtr.Zero ? null : (Icon)Icon.FromHandle(iconHandle).Clone();
 			} catch {
 				return null;

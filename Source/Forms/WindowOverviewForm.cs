@@ -29,7 +29,15 @@ namespace WindowsVirtualDesktopHelper {
 		private List<string> _desktopNames = new List<string>();
 		private readonly List<ListView> _windowLists = new List<ListView>();
 		private int _desktopCount = 1;
-		private int _refreshVersion;
+		private volatile int _refreshVersion;
+		private readonly ImageList _icons = new ImageList { ImageSize = new Size(20, 20), ColorDepth = ColorDepth.Depth32Bit };
+		private readonly Stack<int> _freeIconSlots = new Stack<int>();
+		private readonly Dictionary<IntPtr, IntPtr> _iconHandles = new Dictionary<IntPtr, IntPtr>();
+		private readonly ImageList _lockImages = CreateCleanupLockImageList();
+		private readonly List<Label> _headings = new List<Label>();
+		private readonly Font _headingFont;
+		private int _gridDesktopCount;
+		private Panel _otherWindowsCard;
 		private bool _isRefreshing;
 		private bool _isBulkActionRunning;
 		private bool _hasSnapshot;
@@ -43,6 +51,8 @@ namespace WindowsVirtualDesktopHelper {
 		private WindowOverviewItem _selectedItem;
 
 		public WindowOverviewForm() {
+			_icons.Images.Add(SystemIcons.Application);
+			_headingFont = new Font(Font, FontStyle.Bold);
 			Text = Localizer.L("All Windows");
 			StartPosition = FormStartPosition.CenterScreen;
 			MinimumSize = new Size(1100, 460);
@@ -234,7 +244,8 @@ namespace WindowsVirtualDesktopHelper {
 			}
 			if(IsDisposed || !IsHandleCreated) return;
 			try {
-				BeginInvoke((Action)(() => ApplySnapshot(refreshVersion, items, desktopNames, desktopCount, error)));
+				Invoke((Action)(() => ApplySnapshot(refreshVersion, items, desktopNames, desktopCount, error)));
+				if(error == null && refreshVersion == _refreshVersion) LoadIcons(refreshVersion, items);
 			} catch(InvalidOperationException) { }
 		}
 
@@ -250,6 +261,7 @@ namespace WindowsVirtualDesktopHelper {
 				_statusLabel.Text = (Localizer.IsChinese ? "无法读取打开的窗口：" : "Could not read open windows: ") + error.Message;
 				return;
 			}
+			AssignIconSlots(items);
 			_items = items;
 			_desktopNames = desktopNames ?? new List<string>();
 			_desktopCount = Math.Max(1, desktopCount);
@@ -263,35 +275,32 @@ namespace WindowsVirtualDesktopHelper {
 				_shouldFocusSearchBoxAfterRefresh = false;
 				FocusSearchBoxAtStart();
 			}
+			// Finish painting the new rows before the worker starts submitting icons.
+			_desktopGrid.Update();
+			foreach(var list in _windowLists) list.Update();
 		}
 
 		private void PopulateGrid() {
-			if(_desktopGrid.ClientSize.Width <= 0) return;
+			if(_desktopGrid.ClientSize.Width <= 0 || (!_hasSnapshot && _isRefreshing)) return;
 			CaptureSelectionPosition();
 			var searchText = _searchBox.Text.Trim();
 			var matchingItems = _items.Where(item => string.IsNullOrEmpty(searchText)
 				|| item.Window.ProcessName.IndexOf(searchText, StringComparison.OrdinalIgnoreCase) >= 0
 				|| item.Window.Title.IndexOf(searchText, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
 
-			_desktopGrid.BeginGridUpdate();
+			var unresolved = matchingItems.Where(item => item.DesktopIndex < 0 && !item.IsShownOnAllDesktops).ToList();
+			var showOtherWindows = unresolved.Count > 0;
+			_isUpdatingSelection = true;
 			try {
-				_desktopGrid.Controls.Clear();
-				_windowLists.Clear();
-				_desktopGrid.RowStyles.Clear();
-				var unresolved = matchingItems.Where(item => item.DesktopIndex < 0 && !item.IsShownOnAllDesktops).ToList();
-				var cardCount = _desktopCount + (unresolved.Count > 0 ? 1 : 0);
-				var rowCount = (int)Math.Ceiling(cardCount / (double)GridColumnCount);
-				_desktopGrid.RowCount = rowCount;
-				for(var row = 0; row < rowCount; row++) _desktopGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / rowCount));
-				var cardIndex = 0;
-				for(var desktopIndex = 0; desktopIndex < _desktopCount; desktopIndex++) {
-					AddDesktopCard(GetDesktopTitle(desktopIndex), matchingItems.Where(item => item.DesktopIndex == desktopIndex || item.IsShownOnAllDesktops), cardIndex++, desktopIndex);
+				if(_gridDesktopCount != _desktopCount || showOtherWindows != (_windowLists.Count > _desktopCount)) {
+					UpdateCardLayout(showOtherWindows);
 				}
-
-				if(unresolved.Count > 0) AddDesktopCard(Localizer.L("Other windows"), unresolved, cardIndex++, -1);
-				while(cardIndex < rowCount * GridColumnCount) AddEmptyGridCell(cardIndex++);
+				for(var index = 0; index < _desktopCount; index++) {
+					UpdateCard(index, GetDesktopTitle(index), matchingItems.Where(item => item.DesktopIndex == index || item.IsShownOnAllDesktops));
+				}
+				if(showOtherWindows) UpdateCard(_desktopCount, Localizer.L("Other windows"), unresolved);
 			} finally {
-				_desktopGrid.EndGridUpdate();
+				_isUpdatingSelection = false;
 			}
 			RestoreSelectionPosition();
 			UpdateActionButtons();
@@ -351,18 +360,84 @@ namespace WindowsVirtualDesktopHelper {
 			return defaultTitle + " - " + _desktopNames[desktopIndex];
 		}
 
-		private void AddDesktopCard(string title, IEnumerable<WindowOverviewItem> items, int cardIndex, int desktopIndex) {
-			var cardItems = items.OrderBy(item => item.Window.ProcessName).ThenBy(item => item.Window.Title).ToList();
-			var card = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 10, 10), BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White };
-			var heading = new Label { Text = title + " (" + cardItems.Count + ")", Dock = DockStyle.Top, Height = 30, Padding = new Padding(9, 7, 0, 0), Font = new Font(Font, FontStyle.Bold), BackColor = Color.FromArgb(240, 243, 247) };
-			var list = new ListView { Dock = DockStyle.Fill, View = View.Details, HeaderStyle = ColumnHeaderStyle.None, FullRowSelect = true, HideSelection = false, MultiSelect = false, BorderStyle = BorderStyle.None, SmallImageList = CreateImageList(cardItems), StateImageList = CreateCleanupLockImageList(), ShowItemToolTips = true };
-			list.AllowDrop = true;
-			list.Columns.Add(Localizer.L("Window"), -2);
-			for(var i = 0; i < cardItems.Count; i++) {
-				var item = new ListViewItem(cardItems[i].DisplayName) { Tag = cardItems[i], ImageIndex = i, StateImageIndex = cardItems[i].IsCleanupProtected ? 2 : 1, ForeColor = GetWindowRowColor(cardItems[i]) };
-				item.ToolTipText = Localizer.L(cardItems[i].IsCleanupProtected ? "Locked - protected from one-click cleanup" : "Unlocked - included in one-click cleanup");
-				list.Items.Add(item);
+		private void UpdateCardLayout(bool showOtherWindows) {
+			_desktopGrid.BeginGridUpdate();
+			try {
+				if(_gridDesktopCount != _desktopCount) {
+					foreach(Control card in _desktopGrid.Controls.Cast<Control>().ToArray()) card.Dispose();
+					_windowLists.Clear();
+					_headings.Clear();
+					_otherWindowsCard = null;
+					_gridDesktopCount = _desktopCount;
+				} else if(!showOtherWindows) {
+					_otherWindowsCard.Dispose();
+					_otherWindowsCard = null;
+					_windowLists.RemoveAt(_desktopCount);
+					_headings.RemoveAt(_desktopCount);
+				}
+				var cardCount = _desktopCount + (showOtherWindows ? 1 : 0);
+				var rowCount = (cardCount + GridColumnCount - 1) / GridColumnCount;
+				_desktopGrid.RowStyles.Clear();
+				_desktopGrid.RowCount = rowCount;
+				for(var row = 0; row < rowCount; row++) _desktopGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / rowCount));
+				for(var i = _windowLists.Count; i < _desktopCount; i++) AddDesktopCard(i, i);
+				if(showOtherWindows) _otherWindowsCard = AddDesktopCard(_desktopCount, -1);
+			} finally {
+				_desktopGrid.EndGridUpdate();
+				// Create the native lists before inserting rows so BeginUpdate can batch them.
+				_desktopGrid.Visible = true;
 			}
+		}
+
+		private static string GetLockTip(WindowOverviewItem item) {
+			return Localizer.L(item.IsCleanupProtected ? "Locked - protected from one-click cleanup" : "Unlocked - included in one-click cleanup");
+		}
+
+		private static bool TryReuseRows(ListView list, List<WindowOverviewItem> items) {
+			if(list.Items.Count != items.Count) return false;
+			for(var i = 0; i < items.Count; i++) {
+				var row = list.Items[i];
+				var old = (WindowOverviewItem)row.Tag;
+				var item = items[i];
+				if(old.Window.Handle != item.Window.Handle || old.IconIndex != item.IconIndex || old.DisplayName != item.DisplayName) return false;
+				if(old.IsShownOnAllDesktops != item.IsShownOnAllDesktops || row.ToolTipText != GetLockTip(item)) return false;
+				row.Tag = item;
+			}
+			return true;
+		}
+
+		private void UpdateCard(int index, string title, IEnumerable<WindowOverviewItem> items) {
+			var cardItems = items.OrderBy(item => item.Window.ProcessName).ThenBy(item => item.Window.Title).ToList();
+			_headings[index].Text = title + " (" + cardItems.Count + ")";
+			var list = _windowLists[index];
+			if(TryReuseRows(list, cardItems)) {
+				ResizeWindowColumn(list);
+				return;
+			}
+			list.BeginUpdate();
+			try {
+				list.Items.Clear();
+				foreach(var item in cardItems) {
+					var row = new ListViewItem(item.DisplayName) { Tag = item, ImageIndex = item.IconIndex, StateImageIndex = item.IsCleanupProtected ? 2 : 1, ForeColor = GetWindowRowColor(item) };
+					row.ToolTipText = GetLockTip(item);
+					list.Items.Add(row);
+				}
+			} finally {
+				list.EndUpdate();
+			}
+			ResizeWindowColumn(list);
+		}
+
+		private static void ResizeWindowColumn(ListView list) {
+			if(list.Columns.Count > 0) list.Columns[0].Width = -2;
+		}
+
+		private Panel AddDesktopCard(int cardIndex, int desktopIndex) {
+			var card = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 10, 10), BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White };
+			var heading = new Label { Dock = DockStyle.Top, Height = 30, Padding = new Padding(9, 7, 0, 0), Font = _headingFont, BackColor = Color.FromArgb(240, 243, 247) };
+			_headings.Add(heading);
+			var list = new ListView { Dock = DockStyle.Fill, View = View.Details, HeaderStyle = ColumnHeaderStyle.None, FullRowSelect = true, HideSelection = false, MultiSelect = false, BorderStyle = BorderStyle.None, SmallImageList = _icons, StateImageList = _lockImages, ShowItemToolTips = true };
+			list.Columns.Add(Localizer.L("Window"), -2);
 			list.SelectedIndexChanged += (sender, e) => SelectListItem(list);
 			list.MouseUp += (sender, e) => ToggleCleanupProtectionFromStateImage(list, e);
 			list.DoubleClick += (sender, e) => ActivateSelectedWindow(true);
@@ -374,6 +449,7 @@ namespace WindowsVirtualDesktopHelper {
 			var column = cardIndex % GridColumnCount;
 			_desktopGrid.Controls.Add(card, column, row);
 			_windowLists.Add(list);
+			return card;
 		}
 
 		private void AttachDropHandlers(Control card, Control heading, Control list, int targetDesktopIndex) {
@@ -405,25 +481,80 @@ namespace WindowsVirtualDesktopHelper {
 			if(message.StartsWith(Localizer.L("Window moved to Desktop "), StringComparison.Ordinal)) RefreshSnapshot();
 		}
 
-		private void AddEmptyGridCell(int cardIndex) {
-			var row = cardIndex / GridColumnCount;
-			var column = cardIndex % GridColumnCount;
-			_desktopGrid.Controls.Add(new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 10, 10), BackColor = SystemColors.Control }, column, row);
+		[DllImport("comctl32.dll")]
+		private static extern int ImageList_ReplaceIcon(IntPtr imageList, int index, IntPtr icon);
+
+		// Slot zero is the shared placeholder. Pinned windows use the same slot on every desktop.
+		private void AssignIconSlots(List<WindowOverviewItem> items) {
+			var previous = _items.ToDictionary(item => item.Window.Handle);
+			foreach(var item in items) {
+				var window = item.Window;
+				WindowOverviewItem old;
+				if(!window.ProcessStartTimeUtc.HasValue || !previous.TryGetValue(window.Handle, out old)) continue;
+				if(old.Window.ProcessId != window.ProcessId || old.Window.ProcessStartTimeUtc != window.ProcessStartTimeUtc) continue;
+				item.IconIndex = old.IconIndex;
+				previous.Remove(window.Handle);
+			}
+			foreach(var old in previous.Values) {
+				_iconHandles.Remove(old.Window.Handle);
+				if(old.IconIndex == 0) continue;
+				ImageList_ReplaceIcon(_icons.Handle, old.IconIndex, SystemIcons.Application.Handle);
+				_freeIconSlots.Push(old.IconIndex);
+			}
 		}
 
-		private ImageList CreateImageList(List<WindowOverviewItem> items) {
+		private void LoadIcons(int refreshVersion, List<WindowOverviewItem> items) {
+			foreach(var item in items) {
+				if(refreshVersion != _refreshVersion) return;
+				var window = item.Window;
+				if(Util.WindowEnumerator.GetProcessId(window.Handle) != window.ProcessId) continue;
+				var handle = Util.WindowEnumerator.GetSmallIconHandle(window.Handle);
+				if(handle == IntPtr.Zero || refreshVersion != _refreshVersion) continue;
+				Invoke((Action)(() => {
+					if(refreshVersion != _refreshVersion || IsDisposed || Disposing) return;
+					if(Util.WindowEnumerator.GetProcessId(window.Handle) != window.ProcessId) return;
+					IntPtr previous;
+					if(_iconHandles.TryGetValue(window.Handle, out previous) && previous == handle) return;
+					ApplyIcon(item, handle);
+				}));
+			}
+		}
+
+		private void ApplyIcon(WindowOverviewItem item, IntPtr icon) {
+			var slot = item.IconIndex;
+			if(slot == 0) slot = _freeIconSlots.Count > 0 ? _freeIconSlots.Peek() : -1;
+			var index = ImageList_ReplaceIcon(_icons.Handle, slot, icon);
+			if(index < 0) return;
+			_iconHandles[item.Window.Handle] = icon;
+			if(item.IconIndex == 0 && slot > 0) _freeIconSlots.Pop();
+			item.IconIndex = index;
+			foreach(var list in _windowLists) foreach(ListViewItem row in list.Items) {
+				if(row.Tag != item) continue;
+				if(row.ImageIndex != index) row.ImageIndex = index;
+				else list.RedrawItems(row.Index, row.Index, true);
+				break;
+			}
+		}
+
+		private static ImageList CreateCleanupLockImageList() {
 			var images = new ImageList { ImageSize = new Size(20, 20), ColorDepth = ColorDepth.Depth32Bit };
-			foreach(var item in items) images.Images.Add(item.Window.Icon ?? SystemIcons.Application);
+			// Create the native list before disposing the temporary bitmaps.
+			_ = images.Handle;
+			using(var empty = new Bitmap(20, 20)) images.Images.Add(empty);
+			using(var unlocked = CreateCleanupLockImage(false)) images.Images.Add(unlocked);
+			using(var locked = CreateCleanupLockImage(true)) images.Images.Add(locked);
 			return images;
 		}
 
-		private ImageList CreateCleanupLockImageList() {
-			var images = new ImageList { ImageSize = new Size(20, 20), ColorDepth = ColorDepth.Depth32Bit };
-			var empty = new Bitmap(20, 20);
-			images.Images.Add(empty);
-			images.Images.Add(CreateCleanupLockImage(false));
-			images.Images.Add(CreateCleanupLockImage(true));
-			return images;
+		protected override void Dispose(bool disposing) {
+			if(disposing) _refreshVersion++;
+			base.Dispose(disposing);
+			if(disposing) {
+				_searchDebounceTimer?.Dispose();
+				_icons.Dispose();
+				_lockImages.Dispose();
+				_headingFont?.Dispose();
+			}
 		}
 
 		private static Bitmap CreateCleanupLockImage(bool locked) {
@@ -465,7 +596,7 @@ namespace WindowsVirtualDesktopHelper {
 				overviewItem.SetCleanupProtection(isProtected);
 				row.StateImageIndex = isProtected ? 2 : 1;
 				row.ForeColor = GetWindowRowColor(overviewItem);
-				row.ToolTipText = Localizer.L(isProtected ? "Locked - protected from one-click cleanup" : "Unlocked - included in one-click cleanup");
+				row.ToolTipText = GetLockTip(overviewItem);
 			}
 		}
 
@@ -712,9 +843,9 @@ namespace WindowsVirtualDesktopHelper {
 				e.Handled = true;
 				e.SuppressKeyPress = true;
 				var isProtected = App.Instance.ToggleOverviewWindowCleanupProtection(_selectedItem);
-				_selectedItem.SetCleanupProtection(isProtected);
+				UpdateCleanupProtectionDisplay(_selectedItem.Window.Handle, isProtected);
 				_statusLabel.Text = Localizer.L(isProtected ? "Window locked for cleanup." : "Window unlocked for cleanup.");
-				PopulateGrid();
+				UpdateCleanupTargetCount();
 				return;
 			}
 			if(e.KeyCode == Keys.Up || e.KeyCode == Keys.Down || e.KeyCode == Keys.Left || e.KeyCode == Keys.Right) {
@@ -777,6 +908,7 @@ namespace WindowsVirtualDesktopHelper {
 			itemIndex = Math.Max(0, Math.Min(itemIndex, list.Items.Count - 1));
 			list.Focus();
 			list.Items[itemIndex].Selected = true;
+			_selectedItem = list.Items[itemIndex].Tag as WindowOverviewItem;
 			list.EnsureVisible(itemIndex);
 			return true;
 		}
@@ -839,6 +971,11 @@ namespace WindowsVirtualDesktopHelper {
 				DoubleBuffered = true;
 				_timer = new System.Windows.Forms.Timer { Interval = 450 };
 				_timer.Tick += (sender, e) => { _bright = !_bright; Invalidate(); };
+			}
+
+			protected override void Dispose(bool disposing) {
+				if(disposing) _timer.Dispose();
+				base.Dispose(disposing);
 			}
 
 			protected override void OnVisibleChanged(EventArgs e) {
